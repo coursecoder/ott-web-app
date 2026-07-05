@@ -8,6 +8,7 @@ import { logInfo } from '@jwp/ott-common/src/logger';
 import useEventCallback from '@jwp/ott-hooks-react/src/useEventCallback';
 import { useMediaSources } from '@jwp/ott-hooks-react/src/useMediaSources';
 import env from '@jwp/ott-common/src/env';
+import { HTMLVideoElementAdapter } from 'bitmovin-analytics';
 
 import type { JWPlayer } from '../../../types/jwplayer';
 import { addScript } from '../../utils/dom';
@@ -39,6 +40,16 @@ type Props = {
   onAdImpression?: () => void;
 };
 
+const getViewerId = (): string => {
+  const KEY = 'bm.viewerId';
+  let id = localStorage.getItem(KEY);
+  if (!id) {
+    id = 'viewer-' + Math.floor(Math.random() * 100000); // generate random value and mimic storing customer ID
+    localStorage.setItem(KEY, id);
+  }
+  return id;
+};
+
 const Player: React.FC<Props> = ({
   item,
   adsData,
@@ -65,6 +76,7 @@ const Player: React.FC<Props> = ({
 }: Props) => {
   const playerElementRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<JWPlayer>();
+  const analyticsRef = useRef<HTMLVideoElementAdapter | null>(null);
   const loadingRef = useRef(false);
   const backClickRef = useRef(false);
   const [libLoaded, setLibLoaded] = useState(!!window.jwplayer);
@@ -104,7 +116,37 @@ const Player: React.FC<Props> = ({
     backClickRef.current = true;
     onBackClick?.();
   });
-  const handleReady = useEventCallback(() => onReady && onReady(playerRef.current));
+  const attachAnalytics = () => {
+    if (!env.APP_BITMOVIN_ANALYTICS_KEY) return;
+    if (analyticsRef.current) {
+      // adapter already attached — report the new source instead of recreating
+      analyticsRef.current.sourceChange({
+        videoId: item.mediaid,
+        title: item.title,
+        customData1: 'path-a-jwplayer',
+      });
+      return;
+    }
+    const videoEl = playerRef.current?.getContainer()?.querySelector('video');
+    if (!videoEl) return;
+    analyticsRef.current = new HTMLVideoElementAdapter(
+      {
+        key: env.APP_BITMOVIN_ANALYTICS_KEY,
+        customUserId: getViewerId(),
+        videoId: item.mediaid,
+        title: item.title,
+        customData1: 'path-a-jwplayer',
+      },
+      videoEl,
+    );
+  };
+
+  const handleReady = useEventCallback(() => {
+    attachAnalytics();
+    if (onReady) {
+      onReady(playerRef.current);
+    }
+  });
 
   const attachEvents = useCallback(() => {
     playerRef.current?.on('ready', handleReady);
@@ -262,6 +304,7 @@ const Player: React.FC<Props> = ({
           backClickRef.current = false;
           return;
         }
+        analyticsRef.current = null;
         playerRef.current.remove();
         playerRef.current = undefined;
       }

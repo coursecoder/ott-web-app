@@ -22,6 +22,8 @@ export type Env = {
   APP_GTM_LOAD_ON_ACCEPT: boolean;
 
   APP_CHROMECAST_APPLICATION_ID?: string;
+
+  APP_BITMOVIN_ANALYTICS_KEY?: string;
 };
 
 const env: Env = {
@@ -59,6 +61,8 @@ export const configureEnv = (options: Partial<Env>) => {
   env.APP_GTM_LOAD_ON_ACCEPT = options.APP_GTM_LOAD_ON_ACCEPT || env.APP_GTM_LOAD_ON_ACCEPT;
 
   env.APP_CHROMECAST_APPLICATION_ID = options.APP_CHROMECAST_APPLICATION_ID || env.APP_CHROMECAST_APPLICATION_ID;
+
+  env.APP_BITMOVIN_ANALYTICS_KEY ||= options.APP_BITMOVIN_ANALYTICS_KEY;
 };
 
 export default env;

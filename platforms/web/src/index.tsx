@@ -33,6 +33,7 @@ configureEnv({
   APP_GTM_SCRIPT: import.meta.env.APP_GTM_SCRIPT,
 
   APP_CHROMECAST_APPLICATION_ID: import.meta.env.APP_CHROMECAST_APPLICATION_ID,
+  APP_BITMOVIN_ANALYTICS_KEY: import.meta.env.APP_BITMOVIN_ANALYTICS_KEY,
 });
 
 attachAccessibilityListener();
