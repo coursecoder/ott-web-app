@@ -10,3 +10,5 @@ yarn-error.log
 # Ignore working area for i18n checks
 .temp-translations
 platforms/web/.env
+test-results/
+playwright-report/
