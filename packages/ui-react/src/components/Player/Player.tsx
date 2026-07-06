@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AdConfig, AdSchedule } from '@jwp/ott-common/types/ad-schedule';
 import type { PlaylistItem } from '@jwp/ott-common/types/playlist';
 import { useConfigStore } from '@jwp/ott-common/src/stores/ConfigStore';
@@ -82,6 +82,27 @@ const Player: React.FC<Props> = ({
   const [libLoaded, setLibLoaded] = useState(!!window.jwplayer);
   const startTimeRef = useRef(startTime);
   const sources = useMediaSources({ item, baseUrl: env.APP_API_BASE_URL });
+
+  const chaosMode = new URLSearchParams(window.location.search).get('chaos');
+  const effectiveSources = useMemo(() => {
+    // Force failure through the progressive path so the HTML5 video element
+    // (and thus the element-level analytics adapter) can observe the error.
+    // HLS manifest failures happen inside JW's XHR layer and never reach the element.
+    if (chaosMode === 'manifest') {
+      const progressive = sources.find((source) => /\.(mp4|m4v)/.test(source.file));
+      const base = progressive ?? sources[0];
+      if (!base) {
+        return sources;
+      }
+      return [
+        {
+          ...base,
+          file: base.file.replace(/\.(\w+)(\?|$)/, '-broken.$1$2'),
+        },
+      ];
+    }
+    return sources;
+  }, [sources, chaosMode]);
 
   const { settings } = useConfigStore((s) => s);
 
@@ -265,7 +286,7 @@ const Player: React.FC<Props> = ({
         mute: false,
         playbackRateControls: true,
         pipIcon: 'disabled',
-        playlist: [deepCopy({ ...item, starttime: startTimeRef.current, feedid: feedId, sources })],
+        playlist: [deepCopy({ ...item, starttime: startTimeRef.current, feedid: feedId, sources: effectiveSources })],
         repeat: false,
         cast: env.APP_CHROMECAST_APPLICATION_ID ? { appid: env.APP_CHROMECAST_APPLICATION_ID } : {},
         stretching: 'uniform',
@@ -293,7 +314,7 @@ const Player: React.FC<Props> = ({
     if (libLoaded) {
       initializePlayer();
     }
-  }, [libLoaded, item, detachEvents, attachEvents, playerId, autostart, adsData, playerLicenseKey, sources, feedId]);
+  }, [libLoaded, item, detachEvents, attachEvents, playerId, autostart, adsData, playerLicenseKey, effectiveSources, feedId]);
 
   useEffect(() => {
     return () => {
