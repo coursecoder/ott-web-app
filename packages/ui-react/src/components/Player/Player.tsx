@@ -77,6 +77,7 @@ const Player: React.FC<Props> = ({
   const playerElementRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<JWPlayer>();
   const analyticsRef = useRef<HTMLVideoElementAdapter | null>(null);
+  const lastVideoIdRef = useRef<string | null>(null);
   const loadingRef = useRef(false);
   const backClickRef = useRef(false);
   const [libLoaded, setLibLoaded] = useState(!!window.jwplayer);
@@ -140,12 +141,14 @@ const Player: React.FC<Props> = ({
   const attachAnalytics = () => {
     if (!env.APP_BITMOVIN_ANALYTICS_KEY) return;
     if (analyticsRef.current) {
-      // adapter already attached — report the new source instead of recreating
-      analyticsRef.current.sourceChange({
-        videoId: item.mediaid,
-        title: item.title,
-        customData1: 'path-a-jwplayer',
-      });
+      if (lastVideoIdRef.current !== item.mediaid) {
+        analyticsRef.current.sourceChange({
+          videoId: item.mediaid,
+          title: item.title,
+          customData1: 'path-a-jwplayer',
+        });
+        lastVideoIdRef.current = item.mediaid;
+      }
       return;
     }
     const videoEl = playerRef.current?.getContainer()?.querySelector('video');
@@ -160,6 +163,7 @@ const Player: React.FC<Props> = ({
       },
       videoEl,
     );
+    lastVideoIdRef.current = item.mediaid;
   };
 
   const handleReady = useEventCallback(() => {
