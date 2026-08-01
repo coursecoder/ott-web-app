@@ -12,8 +12,12 @@ RUN yarn install --frozen-lockfile --network-timeout 600000
 
 # MODE selects which ini config gets baked in (ini/.webapp.<mode>.ini,
 # falling back to ini/templates/). Override: --build-arg MODE=jwdev
-ARG MODE=jwdev
+ARG MODE=dev
 ENV MODE=${MODE}
+ARG APP_DEFAULT_LANGUAGE=en
+ARG APP_ENABLED_LANGUAGES=en,es
+ENV APP_DEFAULT_LANGUAGE=${APP_DEFAULT_LANGUAGE}
+ENV APP_ENABLED_LANGUAGES=${APP_ENABLED_LANGUAGES}
 ARG APP_BITMOVIN_ANALYTICS_KEY
 ENV APP_BITMOVIN_ANALYTICS_KEY=${APP_BITMOVIN_ANALYTICS_KEY}
 

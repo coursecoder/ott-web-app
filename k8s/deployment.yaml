@@ -17,7 +17,7 @@ spec:
       containers:
         - name: ott-o11y-lab
           # Replace PROJECT_ID after you push to Artifact Registry
-          image: us-east1-docker.pkg.dev/PROJECT_ID/ott-o11y-repo/ott-o11y-lab:v1
+          image: us-east1-docker.pkg.dev/ott-o11y-lab/ott-o11y-repo/ott-o11y-lab:v1
           ports:
             - containerPort: 8080
           # Autopilot requires resource requests; these are minimal for a static SPA
