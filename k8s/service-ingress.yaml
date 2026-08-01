@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ott-o11y-svc
+  annotations:
+    cloud.google.com/neg: '{"ingress": true}'
+spec:
+  type: ClusterIP
+  selector:
+    app: ott-o11y-lab
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+# Google-managed TLS certificate — requires a domain pointed at the Ingress IP.
+# If you skip the domain, delete this block and the networking.gke.io annotation
+# below, and the app will serve over plain HTTP on the Ingress IP.
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: ott-o11y-cert
+spec:
+  domains:
+    - ott.YOURDOMAIN.com   # e.g., ott.coursecoder.com
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ott-o11y-ingress
+  annotations:
+    kubernetes.io/ingress.class: "gce"
+    networking.gke.io/managed-certificates: "ott-o11y-cert"
+spec:
+  defaultBackend:
+    service:
+      name: ott-o11y-svc
+      port:
+        number: 80
