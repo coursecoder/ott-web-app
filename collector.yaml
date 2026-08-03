@@ -1,0 +1,115 @@
+# OTel Collector for ott-o11y-lab
+# Receives OTLP/HTTP from the browser, exports traces to Cloud Trace.
+# Exposed via its own LoadBalancer (simplest reliable path for browser -> collector;
+# avoids GCE Ingress health-check gymnastics on the OTLP port).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: otel-collector
+  annotations:
+    iam.gke.io/gcp-service-account: otel-collector@ott-o11y-lab.iam.gserviceaccount.com
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          http:
+            endpoint: 0.0.0.0:4318
+            cors:
+              allowed_origins:
+                - "http://136.68.110.125"
+                - "http://localhost:8080"
+    processors:
+      batch:
+        send_batch_size: 100
+        send_batch_max_size: 200
+        timeout: 5s
+      resourcedetection:
+        detectors: [gcp]
+        timeout: 10s
+      resource:
+        attributes:
+          - key: service.name
+            value: ott-o11y-lab-web
+            action: upsert
+    exporters:
+      googlecloud:
+        trace: {}
+      debug:
+        verbosity: basic
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    service:
+      extensions: [health_check]
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [resourcedetection, resource, batch]
+          exporters: [googlecloud, debug]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-collector
+  labels:
+    app: otel-collector
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: otel-collector
+  template:
+    metadata:
+      labels:
+        app: otel-collector
+    spec:
+      serviceAccountName: otel-collector
+      containers:
+        - name: otel-collector
+          image: otel/opentelemetry-collector-contrib:0.117.0
+          args: ["--config=/etc/otel/config.yaml"]
+          ports:
+            - containerPort: 4318   # OTLP HTTP
+            - containerPort: 13133  # health
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 13133
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 13133
+            initialDelaySeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otel
+      volumes:
+        - name: config
+          configMap:
+            name: otel-collector-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector-svc
+spec:
+  type: LoadBalancer
+  selector:
+    app: otel-collector
+  ports:
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318

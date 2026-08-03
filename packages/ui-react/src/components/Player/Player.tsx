@@ -168,13 +168,49 @@ const Player: React.FC<Props> = ({
 
   const handleReady = useEventCallback(() => {
     attachAnalytics();
+
+    // Attach a media-element error listener directly — survives re-renders and
+    // catches media failures JW's 'error' event can miss during load timing.
+    const videoEl = playerRef.current?.getContainer()?.querySelector('video');
+    if (videoEl) {
+      videoEl.addEventListener('error', () => {
+        const mediaErr = videoEl.error; // MediaError {code, message}
+        window.dispatchEvent(
+          new CustomEvent('ott:player-error', {
+            detail: {
+              code: mediaErr?.code,
+              message: mediaErr?.message || `Media error ${mediaErr?.code ?? 'unknown'} (JW 224003)`,
+              path: window.location.pathname,
+            },
+          }),
+        );
+      });
+    }
     if (onReady) {
       onReady(playerRef.current);
     }
   });
 
+  const handlePlayerError = useEventCallback((event: unknown) => {
+    const err = (event ?? {}) as { code?: number; message?: string };
+    console.warn('[player-error fired]', err); // <-- temporary probe
+    window.dispatchEvent(
+      new CustomEvent('ott:player-error', {
+        detail: {
+          code: err.code,
+          message: err.message || `JW media error ${err.code ?? 'unknown'}`,
+          path: window.location.pathname,
+        },
+      }),
+    );
+  });
+
   const attachEvents = useCallback(() => {
     playerRef.current?.on('ready', handleReady);
+    playerRef.current?.on('error' as never, handlePlayerError);
+    playerRef.current?.on('setupError' as never, handlePlayerError);
+    playerRef.current?.on('playlistItemError' as never, handlePlayerError);
+    playerRef.current?.on('mediaError' as never, handlePlayerError);
     playerRef.current?.on('beforePlay', handleBeforePlay);
     playerRef.current?.on('complete', handleComplete);
     playerRef.current?.on('play', handlePlay);
@@ -193,6 +229,7 @@ const Player: React.FC<Props> = ({
     playerRef.current?.setPlaylistItemCallback(handlePlaylistItemCallback);
   }, [
     handleReady,
+    handlePlayerError,
     handleBeforePlay,
     handleComplete,
     handlePlay,

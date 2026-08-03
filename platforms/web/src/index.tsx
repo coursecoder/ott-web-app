@@ -6,6 +6,7 @@ import { registerSW } from 'virtual:pwa-register';
 import { configureEnv } from '@jwp/ott-common/src/env';
 
 import { register } from './modules/register';
+import { initOtel } from './otel';
 
 import { attachAccessibilityListener } from '#src/utils/accessibility';
 
@@ -34,9 +35,12 @@ configureEnv({
 
   APP_CHROMECAST_APPLICATION_ID: import.meta.env.APP_CHROMECAST_APPLICATION_ID,
   APP_BITMOVIN_ANALYTICS_KEY: import.meta.env.APP_BITMOVIN_ANALYTICS_KEY,
+  APP_OTEL_EXPORTER_URL: import.meta.env.APP_OTEL_EXPORTER_URL,
 });
 
 attachAccessibilityListener();
+
+initOtel();
 
 async function run() {
   await register();

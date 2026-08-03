@@ -24,6 +24,8 @@ export type Env = {
   APP_CHROMECAST_APPLICATION_ID?: string;
 
   APP_BITMOVIN_ANALYTICS_KEY?: string;
+
+  APP_OTEL_EXPORTER_URL?: string;
 };
 
 const env: Env = {
@@ -63,6 +65,8 @@ export const configureEnv = (options: Partial<Env>) => {
   env.APP_CHROMECAST_APPLICATION_ID = options.APP_CHROMECAST_APPLICATION_ID || env.APP_CHROMECAST_APPLICATION_ID;
 
   env.APP_BITMOVIN_ANALYTICS_KEY ||= options.APP_BITMOVIN_ANALYTICS_KEY;
+
+  env.APP_OTEL_EXPORTER_URL ||= options.APP_OTEL_EXPORTER_URL;
 };
 
 export default env;
