@@ -1,12 +1,13 @@
-m/awWEFyPu/big-buck-bunny?r=IHBjjkSN&play=1&chaos=manifestimport { chromium } from 'playwright';
+import { chromium } from 'playwright';
 
-const BASE = 'http://136.68.110.125';
+// const BASE = 'http://136.68.110.125';
+const BASE = 'http://localhost:8080';
 // paste your real media URLs here, with ?play=1
 const TITLES = [
+  '/m/awWEFyPu/big-buck-bunny?r=dGSUzs9o&play=1&chaos=manifest',
   '/m/gZcSEpbE/caminandes-1-llama-drama?r=dGSUzs9o&play=1',
   '/m/kC0Yo0sO/caminandes-2-gran-dillama?r=IHBjjkSN&play=1',
   '/m/VU3m67Zt/caminandes-3-llamigos?r=IHBjjkSN&play=1',
-  'm/awWEFyPu/big-buck-bunny?r=IHBjjkSN&play=1&chaos=manifest',
   '/m/abwnfl2y/sintel?r=IHBjjkSN&play=1',
 ];
 const SESSIONS = 5;
