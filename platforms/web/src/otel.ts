@@ -36,7 +36,6 @@ export const initOtel = () => {
 
   // --- Logs pipeline: same collector, /v1/logs path ---
   const logsUrl = exporterUrl.replace('/v1/traces', '/v1/logs');
-  console.warn('[otel] logs url is:', logsUrl);
 
   const logExporter = new OTLPLogExporter({
     url: logsUrl,
@@ -72,7 +71,6 @@ export const initOtel = () => {
   const tracer = trace.getTracer('ott-o11y-lab-player');
   const logger = logs.getLogger('ott-o11y-lab-player');
   window.addEventListener('ott:player-error', (e) => {
-    console.warn('[otel received player-error]', (e as CustomEvent).detail); // <-- temporary probe
     const detail = (e as CustomEvent).detail ?? {};
     const span = tracer.startSpan('player.error', {
       attributes: {
@@ -83,7 +81,6 @@ export const initOtel = () => {
     });
     span.setStatus({ code: SpanStatusCode.ERROR, message: detail.message ?? 'player error' });
     span.addEvent('jw.error', { code: detail.code, message: detail.message });
-    console.warn('[otel] emitting log now');
     logger.emit({
       severityNumber: SeverityNumber.ERROR,
       severityText: 'ERROR',
@@ -94,11 +91,6 @@ export const initOtel = () => {
       },
       context: trace.setSpanContext(context.active(), span.spanContext()),
     });
-    console.warn('[otel] emit done, forcing flush');
-    loggerProvider
-      .forceFlush()
-      .then(() => console.warn('[otel] flush complete'))
-      .catch((err) => console.error('[otel] flush FAILED:', err));
     span.end();
   });
 
@@ -119,7 +111,6 @@ export const initOtel = () => {
       span.setStatus({ code: SpanStatusCode.ERROR, message: 'media playback error' });
       span.addEvent('jw.error', { 'error.text': overlay.textContent?.slice(0, 200) ?? '' });
       span.end();
-      console.warn('[media error span created via DOM observer]');
     }
   });
   errorObserver.observe(document.body, { childList: true, subtree: true });

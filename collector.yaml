@@ -39,6 +39,8 @@ data:
             action: upsert
     exporters:
       googlecloud:
+        log:
+          default_log_name: "ott-o11y-lab-web"
         trace: {}
       debug:
         verbosity: basic
@@ -49,6 +51,10 @@ data:
       extensions: [health_check]
       pipelines:
         traces:
+          receivers: [otlp]
+          processors: [resourcedetection, resource, batch]
+          exporters: [googlecloud, debug]
+        logs:
           receivers: [otlp]
           processors: [resourcedetection, resource, batch]
           exporters: [googlecloud, debug]
