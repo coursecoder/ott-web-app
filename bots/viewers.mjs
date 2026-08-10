@@ -20,7 +20,7 @@ const TITLES = [
   '/m/VU3m67Zt/caminandes-3-llamigos?r=IHBjjkSN&play=1',
   '/m/abwnfl2y/sintel?r=IHBjjkSN&play=1',
 ];
-const SESSIONS = 5;
+const SESSIONS = 15;
 
 const RUN_MINUTES = 20;  // how long the whole run lasts
 

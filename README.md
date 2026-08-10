@@ -1,177 +1,425 @@
-# About this fork — Bitmovin Observability integration demo
+# Deploying and Observing an OTT Streaming App on GKE
 
-> **Upstream:** [jwplayer/ott-web-app](https://github.com/jwplayer/ott-web-app),
-> branched from the `release` branch at **v6.11.0** for a reproducible foundation.
-> Everything below this section is the original project README.
+An end-to-end observability lab: a containerized OTT video streaming application deployed to GKE Autopilot, instrumented with OpenTelemetry, and observed through Google Cloud's native telemetry stack — with deliberate failure injection to exercise the full diagnostic workflow.
 
-This fork instruments the JW Player OTT Web App with **Bitmovin Observability**
-using the player-agnostic `HTMLVideoElementAdapter` (element-level collector).
-(Bitmovin's product is named Observability; the collector package and its APIs
-retain the legacy `analytics` naming, which is preserved wherever code is
-referenced.) It demonstrates that Bitmovin's observability pipeline can observe
-playback on a third-party player with no dedicated adapter — sessions, QoE
-metrics, persistent viewer identity, and failure detection — and documents
-precisely where the element-level approach hits its fidelity ceiling versus the
-Bitmovin Player's integrated analytics. See [FINDINGS.md](./FINDINGS.md) for
-the technical write-up.
+**Why this exists.** This lab demonstrates a complete observability practice: instrumenting a real application with OpenTelemetry, exporting traces and correlated logs to a managed backend, building a signals-based dashboard, generating realistic traffic, injecting failures, and — importantly — reasoning honestly about *which* signals matter for *this* workload.
 
-## What was added
+---
 
-- **Observability integration** (`packages/ui-react/src/components/Player/Player.tsx`):
-  attaches the Bitmovin collector to the `<video>` element JW Player renders,
-  on the player's `ready` event. SPA title navigation is handled via the
-  adapter's `sourceChange()` API so each title reports as its own session
-  under its own `videoId`.
-- **Persistent viewer identity**: a localStorage-backed `customUserId`
-  (`viewer-XXXXX`) so one browser accumulates a session history like a real
-  logged-in subscriber. Different browser profiles act as different viewers.
-- **Env plumbing**: `APP_BITMOVIN_ANALYTICS_KEY` wired through the app's
-  three-step env pipeline (`.env` → `index.tsx` `configureEnv` → `env.ts`).
-- **Failure injection**: append `&chaos=manifest` to any watch URL to force a
-  fatal playback failure on demand (the source list is reduced to a single
-  broken progressive URL — see FINDINGS.md for why manifest-only corruption
-  is silently rescued by JW's source failover).
-- **Traffic generator** (`bots/`): a Playwright script that runs staggered
-  headless viewing sessions against the local app, each with a distinct
-  viewer identity, producing realistic audience and completion distributions
-  in the dashboard. Uses the branded `chrome` channel (H.264 support) with
-  autoplay enabled.
+## Contents
 
-## Running it
+- [Architecture](#architecture)
+- [Observability model](#observability-model)
+- [Part 1 — Containerize and deploy](#part-1--containerize-and-deploy)
+- [Part 2 — Instrument with OpenTelemetry](#part-2--instrument-with-opentelemetry)
+- [Part 3 — Build the dashboard](#part-3--build-the-dashboard)
+- [Part 4 — Generate sustained traffic](#part-4--generate-sustained-traffic)
+- [Part 5 — Inject failures and read the signals](#part-5--inject-failures-and-read-the-signals)
+- [Findings](#findings)
+- [What I would do differently](#what-i-would-do-differently)
+- [Repository layout](#repository-layout)
+
+---
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│  Playwright viewer bots                                     │
+│  (headless Chromium, auto-discovery, sustained loops)       │
+└────────────────────────┬────────────────────────────────────┘
+                         │  HTTP
+                         ▼
+┌─────────────────────────────────────────────────────────────┐
+│  GKE Autopilot — ott-o11y-cluster (us-east1)                │
+│                                                             │
+│   ┌──────────────────────────────────────────────┐          │
+│   │  OTT app (JW Player fork, nginx-served SPA)   │          │
+│   │  • OTel Web SDK — traces + custom error spans │          │
+│   │  • OTel Logs SDK — trace-correlated logs      │          │
+│   │  • Workload Identity → GCP telemetry APIs     │          │
+│   └──────────────────────────────────────────────┘          │
+│                                                             │
+│   OTel Collector (DaemonSet-adjacent Deployment)           │
+│   Service → Global External HTTP(S) Load Balancer          │
+└────────────────────────┬────────────────────────────────────┘
+                         │
+      ┌──────────────────┼──────────────────┐
+      ▼                  ▼                  ▼
+┌───────────┐     ┌─────────────┐    ┌──────────────┐
+│Cloud Trace│     │Cloud Logging│    │Cloud Monitor.│
+│  spans +  │     │  correlated │    │ GKE infra +  │
+│ error     │     │  log records│    │ log-derived  │
+│ spans     │     │             │    │ error metric │
+└───────────┘     └─────────────┘    └──────────────┘
+                         │
+                         ▼
+              ┌─────────────────────┐
+              │  Custom dashboard   │
+              └─────────────────────┘
+```
+
+**Stack**
+
+| Layer | Technology |
+|---|---|
+| Application | JW Player OTT reference app (forked), static SPA served by nginx |
+| Build | Docker (multi-stage), Google Cloud Build |
+| Registry | Artifact Registry |
+| Runtime | GKE Autopilot — `ott-o11y-cluster`, `us-east1` |
+| Instrumentation | OpenTelemetry Web SDK (traces + custom spans), OTel Logs SDK |
+| Telemetry pipeline | OpenTelemetry Collector (`contrib` image) |
+| Auth | Workload Identity (no service-account keys) |
+| Backends | Cloud Trace, Cloud Logging, Cloud Monitoring |
+| Load generation | Playwright (headless Chromium) |
+
+---
+
+## Observability model
+
+The dashboard is organized around the signals that matter for a streaming
+application. It draws on the **golden signals** framing (latency, traffic,
+errors, saturation) but deliberately does not force every signal to be equally
+prominent — a point developed in [Part 5](#part-5--inject-failures-and-read-the-signals)
+and [Findings](#findings).
+
+| Signal | Where it comes from here |
+|---|---|
+| Latency | OTel span durations (document load, resource fetch) — LB total latency, p95 |
+| Traffic | Request rate from bot-driven sessions (LB `request_count`) |
+| Errors | Custom OTel error spans (`player.error`, `media.playback.error`) + trace-correlated log records + a log-derived error metric |
+| Saturation | Container memory (`used_bytes`), `restart_count`, CPU utilization |
+
+**A note on the signal set.** Latency, traffic, and errors are captured at the
+*application* layer (browser-emitted OTel) as well as the *infrastructure* layer
+(GKE / load balancer). Metrics are a mix of platform-provided infrastructure
+metrics and a **log-derived error metric** built from the correlated logs — the
+application itself does not emit OpenTelemetry *metrics* directly (that is noted
+as future work). This distinction — platform-provided vs. log-derived vs.
+code-emitted metrics — is itself part of the lesson.
+
+**Autopilot constraint.** GKE Autopilot abstracts nodes away and provisions
+capacity on demand, so node-level saturation is not directly reachable. All
+resource observation in this lab is at the **container** level.
+
+---
+
+## Part 1 — Containerize and deploy
+
+The upstream JW Player OTT app is a static single-page application. It was
+forked, containerized with a multi-stage Docker build (Node build stage → nginx
+serving stage on port 8080), and deployed to Autopilot.
+
+**Build.** Because the build machine is Apple Silicon (arm64) and GKE nodes are
+amd64, images are built with **Cloud Build** rather than local Docker — Cloud
+Build compiles natively on amd64 and pushes straight to Artifact Registry. This
+also sidesteps a class of "no match for platform in manifest" pull failures.
 
 ```bash
-yarn                    # release branch uses yarn classic, NOT pnpm
-# add your key to platforms/web/.env:
-#   APP_BITMOVIN_ANALYTICS_KEY=<your Observability license key>
-# (dashboard: Observability -> Licenses -> select license -> "Observability Key")
-yarn web start          # http://localhost:8080
+gcloud builds submit --tag \
+  us-east1-docker.pkg.dev/$PROJECT_ID/ott-o11y-repo/ott-o11y-lab:$TAG .
 ```
 
-`localhost` is allowed by default on web licenses. If you deploy elsewhere,
-add the domain under Observability → Licenses → select the license → "Domains /
-Package Names / Bundle Identifiers". The same license page holds the Time Zone
-setting (see FINDINGS.md §4 before trusting it) and the impressions quota.
+Build-time configuration is baked in via Docker `ARG`/`ENV` so the image is
+self-sufficient (no reliance on uncommitted local env files):
 
-Play any title and the session appears in the Bitmovin dashboard
-(Observability → Sessions) within a couple of minutes.
+- `MODE=dev` — selects the public demo app config (an internal-only default
+  would render an "invalid config" screen)
+- `APP_ENABLED_LANGUAGES=en,es` — required at build time or i18next throws
+  "default language is not enabled"
+- `APP_OTEL_EXPORTER_URL` — the collector endpoint; the logs URL is derived
+  from it in code
 
-**Bots:** `node bots/smoke.mjs` to verify the environment, then
-`node bots/viewers.mjs` with the dev server running. Start with ~15 sessions;
-each bot is a full Chrome instance. Note that trial licenses meter
-**impressions** (e.g., 5,000 on the default license — visible on the license
-page), and every bot session consumes them, so size bot runs with the quota
-in mind.
+**Cluster**
 
-**Failure demo:** copy a working watch URL and append `&chaos=manifest`
-(note `&`, not a second `?`). The same title plays cleanly without the param —
-useful for a healthy/broken side-by-side.
-
-## Known limitations (by design of the element-level approach)
-
-- Errors originating in JW's player layer (e.g., manifest fetch failures over
-  MSE) are invisible to the element-level collector; forced failures are
-  detected but may ship without an error code due to element teardown races.
-- The adapter has no public destroy; on SPA navigation its listeners persist
-  until the video element is torn down.
-- Bot traffic originates from one machine, so geo views will cluster on a
-  single location.
-
-These limitations are the demonstration: they map exactly to what the
-Bitmovin Player's integrated analytics adds.
-![JW OTT Webapp](docs/_images/homepage-screenshot.png)
-
-The JW OTT Webapp is an open-source, dynamically generated video website built around JW Player and JW Platform
-services. It enables you to easily publish your JW Player-hosted video content with no coding and minimal configuration.
-
-**Examples of JW OTT Webapp in action:**
-
-- [Free Content + Live + EPG](https://app-preview.jwplayer.com/?app-config=225tvq1i)
-- [Ad-based Monetization](https://app-preview.jwplayer.com/?app-config=egpovogv)
-- [Subscription-based Monetization](https://app-preview.jwplayer.com/?app-config=kziwdpjr)
-- [Authentication-based Access](https://app-preview.jwplayer.com/?app-config=ajs7jdfk)
-- [Right Rail Page Layout (Inline Player)](https://app-preview.jwplayer.com/?app-config=1rbui8uf)
-
-**Examples built using the JW OTT Webapp**
-
-<table>
-  <tr>
-    <td>
-      <p>Symphony <br/> (<a href="https://symphony.live/">symphony.live</a>)</p>
-      <img src="docs/_images/symphony.png" alt="Symphony" height="200">
-    </td>
-    <td>
-      <p>FansChoice.tv  <br/> (<a href="https://www.fanschoice.tv/">fanschoice.tv</a>)</p>
-      <img src="docs/_images/fanschoice.png" alt="FansChoice" height="200">
-    </td>
-    <td>
-      <p>Trinity Broadcasting Network  <br/> (<a href="https://watch.tbn.org/">watch.tbn.org</a>)</p>
-      <img src="docs/_images/tbn.png" alt="TBN" height="200">
-    </td>
-  </tr>
-</table>
-
-## Documentation
-
-- [Configure JW OTT Webapp](./docs/configuration.md)
-- [Configure Translations](./docs/translations.md)
-- [Contributing Guidelines](CONTRIBUTING.md)
-- [Frameworks, SDKs and Libraries](./platforms/web/docs/frameworks.md)
-- [Backend Services](./packages/common/docs/backend-services.md)
-- [Developer Guidelines](./docs/developer-guidelines.md)
-- [Workspaces](./docs/workspaces.md)
-
-## Supported Features
-
-- Works with any JW Player edition, from Free to Enterprise (note that usage will count against your monthly JW
-  streaming limits). Only cloud-hosted JW Players are supported.
-- It looks great on any device. The responsive UI automatically optimizes itself for desktop, tablet, and mobile
-  screens.
-- Populates your site's media content using JSON feeds. If you are using JW Platform, this happens auto-magically based
-  on playlists that you specify. Using feeds from other sources will require you to hack the source code.
-- Video titles, descriptions and hero images are populated from JW Platform JSON feed metadata.
-- Playback of HLS video content from the JW Platform CDN. You can add external URLs (for example, URLS from your own
-  server or CDN) to your playlists in the Content section of your JW Player account dashboard, but they must be HLS
-  streams (`.m3u8` files).
-- Support for live video streams (must be registered as external .m3u8 URLs in your JW Dashboard).
-- Customize the user interface with your own branding. The default app is configured for JW Player branding and content,
-  but you can easily change this to use your own assets by modifying the `config.json` file. Advanced customization is
-  possible (for example, editing the CSS files), but you will need to modify the source code
-  and [build from source](docs/build-from-source.md).
-- Site-wide video search and related video recommendations powered
-  by [JW Recommendations](https://docs.jwplayer.com/platform/docs/vdh-create-a-recommendations-playlist).
-- Basic playback analytics is reported to your JW Dashboard.
-- Ad integrations (VAST, VPAID, GoogleIMA, etc.). These features require a JW Player Ads Edition license. For more
-  information, see the [JW Player pricing page](https://www.jwplayer.com/pricing/).
-- A "Favorites" feature for users to save videos for watching later. A separate list for "Continue Watching" is also
-  kept so users can resume watching videos from where they left off. The lists are per-browser at this time (i.e., lists
-  do not sync across user's browsers or devices). The "Continue Watching" list can be disabled in your JW OTT
-  Webapp's `config.json` file.
-- A grid view for a particular playlist of videos, with the ability to deep-link to the playlist through a static URL.
-- Social sharing options using the device native sharing dialog.
-- 24x7 live channel(s) screen with Electronic Programming Guide (EPG) view.
-
-## Unsupported Feature(s)
-
-- Self-hosted JW Players
-
-## Getting started
-
-The easiest way to get the OTT Web App running on your machine, use the following commands:
-
-```shell
-$ yarn
-$ yarn web start
+```bash
+gcloud container clusters create-auto ott-o11y-cluster \
+  --region us-east1 --project $PROJECT_ID
 ```
 
-These commands will install all dependencies and start a dev server serving the web app. Read
-the [full documentation](./platforms/web/README.md) for more information about the web app.
+**Deploy**
 
-## Support and Bug Reporting
+```bash
+kubectl apply -f k8s/deployment.yaml
+kubectl apply -f k8s/service-ingress.yaml
+```
 
-To report bugs and feature requests, or request help using JW OTT Webapp, use this
-repository's [Issues](https://github.com/jwplayer/ott-web-app/issues) page.
+Autopilot enforces a pod resource floor and rejects manifests that omit resource
+requests. The app is served over a Global External HTTP(S) Load Balancer
+provisioned by a GKE Ingress; the managed TLS certificate was deferred for the
+initial deploy to avoid DNS-provisioning latency.
 
-## Software License
+---
 
-This project is licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
-See [LICENSE.txt](LICENSE.txt) for more details.
+## Part 2 — Instrument with OpenTelemetry
+
+Instrumentation is **browser-side**, which is the correct choice for a static
+SPA: the events that matter to a streaming viewer — page load, resource fetch,
+and playback failure — happen in the client. Server-side instrumentation of an
+nginx-served static app would reveal almost nothing about viewer experience.
+
+### Traces
+
+Auto-instrumentation (`DocumentLoadInstrumentation`, `FetchInstrumentation`)
+covers page load and resource fetches. On top of that, custom spans capture the
+failures that correspond to viewer-perceived quality:
+
+| Span | What it captures |
+|---|---|
+| `player.error` | Playback failure via the player's error event, with error code (e.g. JW 224003) and page context as attributes |
+| `media.playback.error` | Same failure caught independently via a DOM MutationObserver on the player's error overlay |
+
+**Why two capture paths.** The player's error event and a DOM observer both
+detect the failure, redundantly. This came out of a real debugging finding: the
+media failure occurs in the browser's native media element and in JW's internal
+error handling, *not* in a `fetch()` call — so fetch instrumentation alone never
+sees it. Capturing at the event layer *and* the rendered-outcome (DOM) layer
+guarantees the failure is recorded regardless of how the player surfaces it.
+
+Both error spans carry `SpanStatusCode.ERROR` and a `jw.error` span event, so
+the failure detail is visible directly in the trace.
+
+### Correlated logs
+
+Log records are emitted through the **OTel Logs SDK** (not `console.log`), and
+emitted *within the active span's context*, so each log carries the span's
+`trace_id` and `span_id`. This is what makes the diagnostic workflow work end to
+end: an error span in Cloud Trace links directly, via the **View Logs** action,
+to the exact log line emitted inside it — no timestamp-guessing across two
+consoles.
+
+Two collector-side details were required to land logs in Cloud Logging:
+
+- a `logs` pipeline on the Collector (mirroring the `traces` pipeline), and
+- `default_log_name` set on the `googlecloud` exporter's `log` config — Cloud
+  Logging mandates a log name, whereas Cloud Trace has no equivalent. (A small
+  but real asymmetry between the two backends.)
+
+### Authentication
+
+Workload Identity binds the Kubernetes service account to a GCP service account
+holding `roles/cloudtrace.agent`, `roles/monitoring.metricWriter`, and
+`roles/logging.logWriter`. No service-account keys are mounted, stored, or
+committed anywhere in this repo.
+
+```bash
+gcloud iam service-accounts add-iam-policy-binding $GSA_EMAIL \
+  --role roles/iam.workloadIdentityUser \
+  --member "serviceAccount:$PROJECT_ID.svc.id.goog[default/$KSA_NAME]"
+```
+
+---
+
+## Part 3 — Build the dashboard
+
+A custom Cloud Monitoring dashboard, organized to tell an infrastructure-vs-
+application story.
+
+| Widget | Signal | Source |
+|---|---|---|
+| Request rate | Traffic | LB `request_count` |
+| Latency (p95) | Latency | LB `total_latencies` |
+| Log entries by severity | Errors / context | Cloud Logging |
+| Error spans (table) | Errors | Cloud Trace (`player.error` spans) |
+| Playback errors | Errors | Log-derived metric (`playback_errors`, counter) |
+| Container memory (`used_bytes`) | Saturation | GKE container metric |
+| Container restart count | Saturation | GKE container metric |
+
+The **Playback errors** widget is a log-based metric: a counter derived from
+`severity=ERROR` logs under `logName=".../ott-o11y-lab-web"`. It converts
+"errors buried in logs" into a first-class, chartable, alertable metric — the
+bridge from logs to metrics without instrumenting OTel metrics in code.
+
+**On `used_bytes` vs. `limit_utilization`.** The container memory widget uses
+`used_bytes` rather than `limit_utilization` — on this Autopilot cluster the
+utilization ratio metric did not populate for the app container, while raw used
+bytes did. Verifying which metric actually reports *before* building a widget on
+it is a small but repeated discipline throughout this lab.
+
+Dashboard configuration is committed at `dashboards/` so it can be recreated:
+
+```bash
+gcloud monitoring dashboards create --config-from-file=dashboards/ott-o11y-dashboard.json
+```
+
+---
+
+## Part 4 — Generate sustained traffic
+
+Real telemetry needs real traffic. Playwright bots drive headless Chromium
+sessions against the deployed service in sustained loops.
+
+**Auto-discovery.** Bots resolve the LoadBalancer IP at runtime from the cluster
+(`kubectl get ingress ott-o11y-ingress -o jsonpath=...`), falling back to
+localhost, so the harness survives redeploys and cluster rebuilds without edits.
+A `OTT_BASE` environment variable overrides the target for local testing.
+
+**Sustained loops.** Each bot runs continuous play sessions for a set duration
+(`RUN_MINUTES`) rather than firing once and exiting — 5 concurrent bots, each
+cycling through fresh sessions of 45–150s, produce a continuous signal on the
+dashboard from a modest, laptop-friendly concurrency. One title is loaded with a
+`chaos=manifest` parameter, so a fraction of sessions organically hit a broken
+media source — realistic mixed traffic, mostly healthy with intermittent
+failures.
+
+```bash
+node bots/viewers.mjs
+# or, to target localhost:
+OTT_BASE=http://localhost:8080 node bots/viewers.mjs
+```
+
+---
+
+## Part 5 — Inject failures and read the signals
+
+Two kinds of failure are exercised, and they teach opposite lessons about where
+signals live.
+
+### Failure — Application error (broken media source)
+
+A `chaos=manifest` query parameter rewrites the video source to a non-existent
+file, so the player fails with error 224003 ("cannot be played"). This is the
+failure the custom instrumentation was built to catch, and it exercises the full
+diagnostic chain: **error span → correlated log → root cause**, plus the
+log-derived `playback_errors` metric on the dashboard.
+
+**The key finding — infrastructure metrics stay green during an application
+outage.** During chaos, the load balancer's `response_code_class` shows **no
+4xx/5xx**. The reason: the broken media fetch goes to a third-party CDN, not to
+this app's load balancer. The LB serves the app's page successfully (200) every
+time — the failure is downstream, outside this infrastructure, invisible to
+infrastructure metrics.
+
+This is the central lesson of the lab: **infrastructure metrics reported
+healthy during a complete playback failure. Only application-level custom
+instrumentation caught it.** A dashboard built solely on platform metrics would
+have shown all-green while every viewer's video was broken. This is why
+user-experience observability requires instrumenting the application at the
+boundary where the failure actually lives.
+
+
+
+---
+
+## Findings
+
+**Baseline.** At steady state under ~5 concurrent bot sessions: request rate in
+the low single-digits/sec, p95 LB latency in the low hundreds of ms, container
+memory flat at ~5–10 MiB, zero restarts, error rate at zero absent chaos.
+
+**Application error (chaos).** Broken-media sessions produced `player.error` and
+`media.playback.error` spans (ERROR status, `jw.error` events carrying code
+224003), trace-correlated ERROR logs in Cloud Logging, and a visible rise in the
+log-derived `playback_errors` metric. A single chaos trigger produces multiple
+error spans, because the player retries the broken source and multiple error
+events fire — captured deliberately as every-event rather than
+every-logical-failure (see design note below).
+
+**Infrastructure blindness.** Throughout the application outage, LB metrics
+showed 100% 2xx and normal latency. The failure was visible *only* in the
+application-level signals. This is the lab's headline result.
+
+**Diagnostic walkthrough.** A representative incident: a cluster of
+`player.error` spans appears in Cloud Trace at a given timestamp → opening one
+span shows error code 224003 and the page path in its attributes and a
+`jw.error` event → the span's **View Logs** action resolves, via shared
+`trace_id`, to the correlated `Playback failed...` log line in Cloud Logging.
+Symptom to root cause without leaving the trace, and without correlating
+timestamps by hand. This single worked example is the payoff of the correlated-
+logs work.
+
+**Design note — error span cardinality.** One chaos trigger yields several error
+spans because (a) the player retries the broken source, firing its error event
+repeatedly, and (b) multiple error listeners and a DOM observer capture the same
+failure. This is kept intentionally: capturing raw events is truthful telemetry;
+deduplication is a downstream query/dashboard concern. You can always aggregate
+captured events, but you cannot recover events you never emitted.
+
+**Operational note — Autopilot node consolidation.** Pods were observed cycling
+without any manual action. Cluster events traced it to Autopilot draining and
+deleting an underused node after a load test, rescheduling pods, with the load
+balancer auto-following — zero restarts, no downtime. Normal managed-node
+behavior, distinguished from a fault by reading the event stream.
+
+---
+
+## What I would do differently
+
+A few honest threads, some of which are natural next iterations:
+
+- **Emit OpenTelemetry metrics from the app.** Metrics here are platform-provided
+  or log-derived; the app emits no OTel metrics directly. A browser
+  `MeterProvider` plus a collector metrics pipeline would add a
+  `media_playback_errors_total` counter or a time-to-first-frame histogram —
+  application-level metrics the platform cannot see, closing the loop from
+  "errors in traces" to "errors as a first-class alertable metric."
+- **Codify the infrastructure as Terraform.** The environment was built by hand
+  (deliberately, to understand each piece). Capturing it as Terraform —
+  cluster, Artifact Registry, IAM, collector — would make it reproducible and
+  destroyable in one command.
+- **Define SLOs.** The dashboard shows signals but sets no objectives. Cloud
+  Monitoring SLOs with error budgets on the `playback_errors` metric would turn
+  signals into commitments.
+- **Structured load profiles.** Playwright is good at realistic sessions but
+  imprecise at load shaping. k6 would give finer control over concurrency ramps.
+
+---
+
+## Repository layout
+
+```
+.
+├── platforms/web/            # Forked OTT app (yarn-workspaces monorepo)
+│   └── src/otel.ts           # OTel setup: traces, custom error spans, log correlation
+├── packages/ui-react/
+│   └── src/components/Player/Player.tsx   # player error-event capture → CustomEvent bridge
+├── k8s/
+│   ├── deployment.yaml
+│   └── service-ingress.yaml
+├── phase2/                   # OTel Collector + Workload Identity
+│   ├── collector.yaml
+│   └── workload-identity.sh
+├── bots/                     # Playwright viewer harness (auto-discovery, sustained loops)
+├── dashboards/               # Cloud Monitoring dashboard JSON
+├── Dockerfile                # multi-stage: Node build → nginx serve
+├── .dockerignore
+└── README.md
+```
+
+---
+
+## Running it yourself
+
+**Prerequisites:** a GCP project with billing enabled; `gcloud` authenticated;
+`kubectl`; Node.js 20+; and the Cloud Build, Artifact Registry, Cloud Trace,
+Cloud Logging, and Cloud Monitoring APIs enabled.
+
+```bash
+# 1. Build and push (Cloud Build → amd64, avoids arm64 mismatch)
+gcloud builds submit --tag \
+  us-east1-docker.pkg.dev/$PROJECT_ID/ott-o11y-repo/ott-o11y-lab:latest .
+
+# 2. Create cluster
+gcloud container clusters create-auto ott-o11y-cluster --region us-east1
+
+# 3. Configure Workload Identity + deploy the collector
+./phase2/workload-identity.sh
+kubectl apply -f phase2/collector.yaml
+
+# 4. Deploy the app
+kubectl apply -f k8s/
+
+# 5. Create the dashboard
+gcloud monitoring dashboards create --config-from-file=dashboards/ott-o11y-dashboard.json
+
+# 6. Generate traffic
+node bots/viewers.mjs
+```
+
+**Teardown** — Autopilot bills for requested pod resources and the load balancer
+bills separately, so delete the cluster when done:
+
+```bash
+kubectl delete -f k8s/ -f phase2/collector.yaml
+gcloud container clusters delete ott-o11y-cluster --region us-east1
+```
